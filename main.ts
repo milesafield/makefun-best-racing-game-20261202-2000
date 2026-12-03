@@ -8,7 +8,7 @@
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 
-import { cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
@@ -21,10 +21,29 @@ const here = fileURLToPath(new URL('.', import.meta.url));
 const out = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 
 // Start from an empty output directory so stale files never leak in.
-rmSync(out, { recursive: true, force: true });
+// The output directory itself is the grader's mount point (owned by root):
+// never remove, rename, recreate or chmod it — clear only the entries
+// inside it. A previous run's copies keep the repo's read-only modes, so
+// make every directory under it writable before removing anything.
+function chmodDirsWritable(dir) {
+  for (const entry of readdirSync(dir)) {
+    const p = join(dir, entry);
+    if (statSync(p).isDirectory()) {
+      chmodSync(p, 0o755);
+      chmodDirsWritable(p);
+    }
+  }
+}
 mkdirSync(out, { recursive: true });
+chmodDirsWritable(out);
+for (const entry of readdirSync(out)) {
+  rmSync(join(out, entry), { recursive: true, force: true });
+}
 cpSync(join(here, 'game'), join(out, 'game'), { recursive: true });
 mkdirSync(join(out, 'screenshots'), { recursive: true });
+// The grader reads /output as another user: directories it makes must be
+// readable and enterable by anyone (0755), whatever the umask is.
+chmodSync(join(out, 'screenshots'), 0o755);
 if (existsSync(join(here, 'screenshots'))) {
   cpSync(join(here, 'screenshots'), join(out, 'screenshots'), {
     recursive: true,
@@ -43,8 +62,11 @@ const caps: DossierCaps = {
   game_path_max_bytes: 1000,
 };
 try {
-  writeFileSync(join(out, 'dossier.json'), buildDossier(out, caps));
-  console.log('dossier written to ' + join(out, 'dossier.json'));
+  const dossierPath = join(out, 'dossier.json');
+  writeFileSync(dossierPath, buildDossier(out, caps));
+  // Same reason as above: the dossier must be readable by anyone (0644).
+  chmodSync(dossierPath, 0o644);
+  console.log('dossier written to ' + dossierPath);
 } catch (err) {
   if (err instanceof DossierError) {
     console.error('main.ts: no dossier.json written: ' + err.message);
